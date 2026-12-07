@@ -7,6 +7,7 @@ import {
   type User,
 } from "firebase/auth";
 import {
+  deleteDoc,
   doc,
   getDoc,
   getFirestore,
@@ -228,4 +229,16 @@ export async function getOwnBusiness(uid: string): Promise<BusinessRecord | null
 export async function markBusinessSetup(uid: string): Promise<void> {
   const db = requireDb();
   await setDoc(businessDoc(db, uid), { status: "active" }, { merge: true });
+}
+
+/**
+ * Permanently deletes the signed-in owner's own business record
+ * (businesses/{uid}). The security rules allow this only for the record's
+ * own uid, so an owner can never delete another account's business. The
+ * website draft and published documents (keyed by businessId) are deleted
+ separately by the caller.
+ */
+export async function deleteOwnBusiness(uid: string): Promise<void> {
+  const db = requireDb();
+  await deleteDoc(businessDoc(db, uid));
 }

@@ -3,6 +3,30 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  deleteOwnBusiness,
+  getOwnBusiness,
+  type BusinessRecord,
+} from "@/lib/owner-auth";
+import {
+  AuthLoadingScreen,
+  getCurrentOwner,
+  logoutOwner,
+  useOwnerSession,
+  useRequireOwner,
+} from "@/lib/owner-session";
+import {
+  deleteWebsiteDataRemote,
+  loadWebsiteRemote,
+} from "@/lib/website-remote";
+import {
+  calculateSetupSteps,
+  clearLocalWebsite,
+  loadWebsite,
+  type SetupStepState,
+  type StoredWebsite,
+} from "@/lib/website";
+import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -11,7 +35,7 @@ import {
 } from "react";
 
 /* ------------------------------------------------------------------ */
-/* Types & demo data                                                   */
+/* Types                                                               */
 /* ------------------------------------------------------------------ */
 
 type WebsiteStatus = "not_created" | "draft" | "published";
@@ -20,49 +44,8 @@ type Business = {
   id: string;
   name: string;
   category: string;
-  status: WebsiteStatus;
-  /** 0–5 steps of the setup tracker completed */
-  progress: number;
   lastUpdated: string;
 };
-
-// NOTE: Temporary demo data for UI preview only. Nothing here is persisted —
-// the real businesses will come from Firestore once the Owner ↔ Business
-// data model is wired up.
-const DEMO_BUSINESSES: Business[] = [
-  {
-    id: "demo-1",
-    name: "Luna Beauty Studio",
-    category: "Beauty & Spa",
-    status: "published",
-    progress: 5,
-    lastUpdated: "2026-12-05",
-  },
-  {
-    id: "demo-2",
-    name: "Sinar Kopi House",
-    category: "Food & Beverage",
-    status: "draft",
-    progress: 3,
-    lastUpdated: "2026-12-03",
-  },
-  {
-    id: "demo-3",
-    name: "Berkat Laundry",
-    category: "Services",
-    status: "not_created",
-    progress: 1,
-    lastUpdated: "2026-11-28",
-  },
-];
-
-const SETUP_STEPS = [
-  "Business Profile",
-  "Choose Template",
-  "Add Services",
-  "Customize Website",
-  "Publish Website",
-] as const;
 
 const CATEGORIES = [
   "Beauty & Spa",
@@ -123,40 +106,187 @@ function initials(name: string): string {
 
 export default function OwnerDashboardPage() {
   const router = useRouter();
+  const authState = useRequireOwner();
+  const { user, loading: sessionLoading } = useOwnerSession();
+  const ownerUid = user?.uid ?? null;
 
-  // Local UI state only — demo businesses are not persisted anywhere.
-  const [businesses, setBusinesses] = useState<Business[]>(DEMO_BUSINESSES);
+  /**
+   * Businesses belonging to THIS owner, loaded from Firestore
+   * (businesses/{uid}) — never shared demo data. The current data model is
+   * one business per owner account (businesses/{uid}); this list structure
+   * is ready for a multi-business collection later.
+   */
+  const [businesses, setBusinesses] = useState<Business[]>([]);
+  const [businessesLoaded, setBusinessesLoaded] = useState(false);
+  /** The owner's own Firestore record — username/email for the profile area. */
+  const [ownerRecord, setOwnerRecord] = useState<BusinessRecord | null>(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | WebsiteStatus>("all");
   const [createOpen, setCreateOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  /** Real per-business website data, keyed by businessId. */
+  const [stores, setStores] = useState<Record<string, StoredWebsite | null>>({});
+  const [storesLoaded, setStoresLoaded] = useState(false);
+  /** Business pending deletion (confirmation dialog target). */
+  const [deleteTarget, setDeleteTarget] = useState<Business | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  // Load THIS owner's business record(s) from Firestore. Re-runs whenever
+  // the signed-in account changes (login/logout/switch).
+  useEffect(() => {
+    if (sessionLoading) return;
+    if (!ownerUid) {
+      // Signed out: clear everything so no previous owner's data lingers.
+      setBusinesses([]);
+      setStores({});
+      setBusinessesLoaded(true);
+      setStoresLoaded(true);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      const record = await getOwnBusiness(ownerUid).catch(() => null);
+      if (cancelled) return;
+      // Keep the raw record for identity display (username / email fallback).
+      setOwnerRecord(record);
+      const list: Business[] = record
+        ? [
+            {
+              id: record.uid, // businessId === owner uid in this model
+              name: record.businessName,
+              category: "", // category lives in the website config content
+              lastUpdated: record.createdAt,
+            },
+          ]
+        : [];
+      setBusinesses(list);
+      setBusinessesLoaded(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [ownerUid, sessionLoading]);
+
+  const loadStores = useCallback(async () => {
+    if (!ownerUid) {
+      setStores({});
+      setStoresLoaded(true);
+      return;
+    }
+    // Load from Firestore; if the cloud copy is unavailable (e.g. rules not
+    // deployed yet), fall back to this owner's local mirror so the dashboard
+    // still reflects their saved data.
+    const entries = await Promise.all(
+      businesses.map(
+        async (b) =>
+          [
+            b.id,
+            await loadWebsiteRemote(b.id).catch(() => loadWebsite(b.id, ownerUid)),
+          ] as const,
+      ),
+    );
+    setStores(Object.fromEntries(entries));
+    setStoresLoaded(true);
+  }, [businesses, ownerUid]);
+
+  // Load real website data for this owner's businesses. Also re-runs when
+  // the window regains focus so publishing in another tab is reflected here.
+  useEffect(() => {
+    if (authState !== "owner" || businesses.length === 0) {
+      if (businesses.length === 0 && businessesLoaded) setStoresLoaded(true);
+      return;
+    }
+    loadStores();
+    const onFocus = () => loadStores();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [authState, loadStores, businesses, businessesLoaded]);
+
+  const statusOf = useCallback(
+    (id: string): WebsiteStatus => {
+      const store = stores[id];
+      if (!store) return "not_created";
+      if (store.published) return "published";
+      if (store.draft) return "draft";
+      return "not_created";
+    },
+    [stores],
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return businesses.filter(
       (b) =>
-        (statusFilter === "all" || b.status === statusFilter) &&
+        (statusFilter === "all" || statusOf(b.id) === statusFilter) &&
         (!q || b.name.toLowerCase().includes(q)),
     );
-  }, [businesses, search, statusFilter]);
+  }, [businesses, search, statusFilter, statusOf]);
 
-  const counts = useMemo(
-    () => ({
+  const counts = useMemo(() => {
+    const statuses = businesses.map((b) => statusOf(b.id));
+    return {
       total: businesses.length,
-      published: businesses.filter((b) => b.status === "published").length,
-      draft: businesses.filter((b) => b.status === "draft").length,
-      pending: businesses.filter((b) => b.status === "not_created").length,
-    }),
-    [businesses],
-  );
+      published: statuses.filter((s) => s === "published").length,
+      draft: statuses.filter((s) => s === "draft").length,
+      pending: statuses.filter((s) => s === "not_created").length,
+    };
+  }, [businesses, statusOf]);
 
-  // Demo-only sign out: clears UI state and returns to login. Real session
-  // handling stays in the existing Firebase auth flow.
-  function handleLogout() {
+  // Real sign-out through Firebase Authentication, then back to the login page.
+  async function handleLogout() {
     setProfileOpen(false);
-    setBusinesses(DEMO_BUSINESSES);
-    router.push("/owner/login");
+    setLoggingOut(true);
+    try {
+      await logoutOwner();
+    } finally {
+      router.replace("/owner/login");
+    }
+  }
+
+  /**
+   * Permanently deletes a business: its website draft and published data
+   * (keyed by businessId) and, if the business record exists in Firestore
+   * for this signed-in owner, the businesses/{uid} record itself. The
+   * security rules authorize every deletion against the owner's own uid,
+   * so businesses belonging to other accounts cannot be touched.
+   */
+  async function handleConfirmDelete() {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      const uid = getCurrentOwner()?.uid;
+      // Remove the business record only when it belongs to this owner
+      // (businessId === uid in the current one-business-per-owner model).
+      if (uid && deleteTarget.id === uid) {
+        await deleteOwnBusiness(uid);
+      }
+      await deleteWebsiteDataRemote(deleteTarget.id);
+      // Remove from this owner's local mirror + state so it disappears everywhere.
+      if (ownerUid) clearLocalWebsite(deleteTarget.id, ownerUid);
+      setStores((prev) => {
+        const next = { ...prev };
+        delete next[deleteTarget.id];
+        return next;
+      });
+      setBusinesses((prev) => prev.filter((b) => b.id !== deleteTarget.id));
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error
+          ? `Deletion failed: ${err.message}`
+          : "Deletion failed — please try again.",
+      );
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  if (authState !== "owner" || loggingOut) {
+    return <AuthLoadingScreen />;
   }
 
   return (
@@ -170,6 +300,12 @@ export default function OwnerDashboardPage() {
         onCloseProfile={() => setProfileOpen(false)}
         onLogout={handleLogout}
         onCreate={() => setCreateOpen(true)}
+        ownerName={
+          ownerRecord?.businessUsername ||
+          ownerRecord?.email.split("@")[0] ||
+          "Owner"
+        }
+        businesses={businesses}
       />
 
       <main className="lg:pl-72">
@@ -182,7 +318,7 @@ export default function OwnerDashboardPage() {
                   Owner Dashboard
                 </p>
                 <h1 className="mt-1 text-2xl font-bold text-ink sm:text-3xl">
-                  Welcome back, Owner 👋
+                  Welcome back{businesses[0] ? `, ${businesses[0].name}` : ", Owner"} 👋
                 </h1>
                 <p className="mt-2 max-w-xl text-sm text-brown/80">
                   Manage all of your businesses in one place. Each business has
@@ -300,39 +436,32 @@ export default function OwnerDashboardPage() {
                   <BusinessCard
                     key={b.id}
                     business={b}
-                    onContinueSetup={() =>
-                      // Demo interaction only: advances the local progress bar.
-                      setBusinesses((prev) =>
-                        prev.map((x) =>
-                          x.id === b.id && x.progress < 5
-                            ? {
-                                ...x,
-                                progress: x.progress + 1,
-                                status:
-                                  x.progress + 1 >= 5
-                                    ? "published"
-                                    : x.progress + 1 >= 2
-                                      ? "draft"
-                                      : x.status,
-                                lastUpdated: new Date()
-                                  .toISOString()
-                                  .slice(0, 10),
-                              }
-                            : x,
-                        ),
-                      )
-                    }
+                    store={stores[b.id] ?? null}
+                    storesLoaded={storesLoaded}
+                    origin={window.location.origin}
+                    onDelete={setDeleteTarget}
                   />
                 ))}
               </div>
             )}
-            <p className="mt-4 text-xs text-brown/60">
-              Note: the businesses shown above are temporary demo data for UI
-              preview — they are not saved to Firebase yet.
-            </p>
           </section>
         </div>
       </main>
+
+      {deleteTarget && (
+        <DeleteBusinessDialog
+          business={deleteTarget}
+          deleting={deleting}
+          error={deleteError}
+          onConfirm={handleConfirmDelete}
+          onCancel={() => {
+            if (!deleting) {
+              setDeleteTarget(null);
+              setDeleteError(null);
+            }
+          }}
+        />
+      )}
 
       {createOpen && (
         <CreateBusinessModal
@@ -364,13 +493,6 @@ export default function OwnerDashboardPage() {
 /* Chrome: sidebar + header                                            */
 /* ------------------------------------------------------------------ */
 
-const NAV_ITEMS = [
-  { label: "Dashboard", href: "/owner/dashboard", active: true },
-  { label: "My Businesses", href: "#", active: false },
-  { label: "Website Templates", href: "#", active: false },
-  { label: "Settings", href: "#", active: false },
-];
-
 function DashboardChrome({
   sidebarOpen,
   onCloseSidebar,
@@ -380,6 +502,8 @@ function DashboardChrome({
   onCloseProfile,
   onLogout,
   onCreate,
+  ownerName,
+  businesses,
 }: {
   sidebarOpen: boolean;
   onCloseSidebar: () => void;
@@ -389,6 +513,10 @@ function DashboardChrome({
   onCloseProfile: () => void;
   onLogout: () => void;
   onCreate: () => void;
+  /** Username from the owner's Firestore record (email prefix fallback). */
+  ownerName: string;
+  /** This owner's businesses from Firestore — links to each editor. */
+  businesses: Business[];
 }) {
   const profileRef = useRef<HTMLDivElement>(null);
 
@@ -418,25 +546,43 @@ function DashboardChrome({
           NL <span className="text-golden">BizFlow</span>
         </span>
       </div>
-      <nav className="flex-1 px-4" aria-label="Dashboard navigation">
+      <nav className="flex-1 overflow-y-auto px-4" aria-label="Dashboard navigation">
         <ul className="space-y-1.5">
-          {NAV_ITEMS.map((item) => (
-            <li key={item.label}>
-              <Link
-                href={item.href}
-                aria-current={item.active ? "page" : undefined}
-                className={`flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-semibold transition-all duration-200 ${
-                  item.active
-                    ? "bg-golden text-ink shadow-md shadow-golden/30"
-                    : "text-brown hover:bg-butter/60 hover:text-ink"
-                }`}
-              >
-                <NavIcon label={item.label} />
-                {item.label}
-              </Link>
-            </li>
-          ))}
+          <li>
+            <Link
+              href="/owner/dashboard"
+              aria-current="page"
+              className="flex items-center gap-3 rounded-2xl bg-golden px-4 py-3 text-sm font-semibold text-ink shadow-md shadow-golden/30 transition-all duration-200"
+            >
+              <NavIcon label="Dashboard" />
+              Dashboard
+            </Link>
+          </li>
         </ul>
+        {/* My Businesses: real Firestore data for the signed-in owner only */}
+        <p className="mt-5 px-4 text-[11px] font-bold uppercase tracking-wider text-brown/50">
+          My Businesses
+        </p>
+        {businesses.length > 0 ? (
+          <ul className="mt-1.5 space-y-1">
+            {businesses.map((b) => (
+              <li key={b.id}>
+                <Link
+                  href={`/owner/dashboard/builder?businessId=${b.id}&name=${encodeURIComponent(b.name)}`}
+                  className="flex min-w-0 items-center gap-2.5 rounded-2xl px-4 py-2.5 text-sm font-medium text-brown transition-all duration-200 hover:bg-butter/60 hover:text-ink"
+                  title={`Edit ${b.name}`}
+                >
+                  <ShopIcon />
+                  <span className="truncate">{b.name}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-1.5 rounded-2xl px-4 py-3 text-xs text-brown/60">
+            No businesses yet.
+          </p>
+        )}
       </nav>
       <div className="px-4 pb-6">
         <button
@@ -502,7 +648,7 @@ function DashboardChrome({
                 className="flex items-center gap-2 rounded-full border border-brown/15 bg-white py-1.5 pl-1.5 pr-3 shadow-sm transition-colors hover:border-golden"
               >
                 <span className="flex h-8 w-8 items-center justify-center rounded-full bg-golden text-sm font-bold text-ink">
-                  OW
+                  {ownerName.slice(0, 2).toUpperCase()}
                 </span>
                 <ChevronIcon
                   className={`h-4 w-4 text-brown transition-transform duration-200 ${
@@ -517,19 +663,13 @@ function DashboardChrome({
                   className="absolute right-0 top-full mt-2 w-56 overflow-hidden rounded-2xl border border-brown/10 bg-white shadow-xl shadow-ink/10"
                 >
                   <div className="border-b border-brown/10 px-4 py-3">
-                    <p className="text-sm font-bold text-ink">Business Owner</p>
+                    <p className="truncate text-sm font-bold text-ink">
+                      {ownerName}
+                    </p>
                     <p className="mt-0.5 truncate text-xs text-brown/70">
                       Signed in via Firebase Authentication
                     </p>
                   </div>
-                  <Link
-                    href="#"
-                    role="menuitem"
-                    onClick={onCloseProfile}
-                    className="block px-4 py-2.5 text-sm font-medium text-brown transition-colors hover:bg-butter/60 hover:text-ink"
-                  >
-                    Account Settings
-                  </Link>
                   <button
                     role="menuitem"
                     onClick={onLogout}
@@ -579,21 +719,64 @@ function SummaryCard({
 
 function BusinessCard({
   business,
-  onContinueSetup,
+  store,
+  storesLoaded,
+  origin,
+  onDelete,
 }: {
   business: Business;
-  onContinueSetup: () => void;
+  store: StoredWebsite | null;
+  storesLoaded: boolean;
+  origin: string;
+  onDelete: (business: Business) => void;
 }) {
-  const meta = STATUS_META[business.status];
-  const done = business.progress;
+  const [copied, setCopied] = useState(false);
+
+  // Status + setup progress are CALCULATED from the real saved data —
+  // never hardcoded on the business record.
+  const status: WebsiteStatus = !store
+    ? "not_created"
+    : store.published
+      ? "published"
+      : store.draft
+        ? "draft"
+        : "not_created";
+  const meta = STATUS_META[status];
+
+  const steps: SetupStepState[] = storesLoaded
+    ? calculateSetupSteps(store ?? { draft: null, published: null, publishedAt: null }, business.name)
+    : [];
+  const done = steps.filter((s) => s.done).length;
+
+  const publicUrl = `${origin}/site/${business.id}`;
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(publicUrl);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard can be unavailable (permissions/insecure context); select
+      // nothing and simply report via the copied state not changing.
+    }
+  }
 
   return (
     <article className="flex flex-col rounded-3xl border border-brown/10 bg-white p-5 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-golden/50 hover:shadow-md hover:shadow-golden/20">
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-3">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-butter text-sm font-black text-ink">
-            {initials(business.name)}
-          </span>
+          {store?.published?.content.logoUrl || store?.draft?.content.logoUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={(store?.published ?? store?.draft)?.content.logoUrl}
+              alt={`${business.name} logo`}
+              className="h-11 w-11 shrink-0 rounded-2xl border border-brown/15 bg-white object-contain p-0.5"
+            />
+          ) : (
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-butter text-sm font-black text-ink">
+              {initials(business.name)}
+            </span>
+          )}
           <div>
             <h3 className="font-bold text-ink">{business.name}</h3>
             <p className="text-xs font-medium text-brown/70">
@@ -609,40 +792,68 @@ function BusinessCard({
         </span>
       </div>
 
-      {/* Setup progress */}
+      {/* Public link — only for published businesses. Never a fake URL. */}
+      {status === "published" ? (
+        <div className="mt-3 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-3 py-2">
+          <GlobeIcon />
+          <a
+            href={`/site/${business.id}`}
+            target="_blank"
+            className="min-w-0 flex-1 truncate text-xs font-semibold text-emerald-800 underline decoration-emerald-300 hover:text-emerald-600"
+            title={publicUrl}
+          >
+            {publicUrl}
+          </a>
+          <button
+            onClick={copyLink}
+            aria-label="Copy public website link"
+            className="shrink-0 rounded-full border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-100"
+          >
+            {copied ? "Copied!" : "Copy Link"}
+          </button>
+        </div>
+      ) : (
+        <p className="mt-3 rounded-2xl border border-brown/10 bg-soft px-3 py-2 text-xs font-medium text-brown/60">
+          {status === "draft"
+            ? "Not Published — a draft exists, publish it to get a public link."
+            : "Not Published"}
+        </p>
+      )}
+
+      {/* Setup progress — calculated from actual saved data */}
       <div className="mt-4">
         <div className="flex items-center justify-between text-xs font-medium text-brown/80">
           <span>Website setup</span>
-          <span>
-            {done}/{SETUP_STEPS.length} steps
-          </span>
+          <span>{steps.length > 0 ? `${done}/${steps.length} steps` : "Loading…"}</span>
         </div>
         <div
           className="mt-1.5 h-2 overflow-hidden rounded-full bg-soft"
           role="progressbar"
           aria-valuemin={0}
-          aria-valuemax={SETUP_STEPS.length}
+          aria-valuemax={steps.length || 5}
           aria-valuenow={done}
           aria-label={`${business.name} website setup progress`}
         >
           <div
             className="h-full rounded-full bg-gradient-to-r from-golden to-gold transition-all duration-500"
-            style={{ width: `${(done / SETUP_STEPS.length) * 100}%` }}
+            style={{
+              width: `${steps.length ? (done / steps.length) * 100 : 0}%`,
+            }}
           />
         </div>
         <div className="mt-2 flex flex-wrap gap-1.5">
-          {SETUP_STEPS.map((step, i) => (
+          {steps.map((step) => (
             <span
-              key={step}
-              title={step}
+              key={step.key}
+              title={step.label}
               className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                i < done
+                step.done
                   ? "bg-golden/20 text-ink"
                   : "bg-soft text-brown/50"
               }`}
             >
-              {i < done ? "✓ " : ""}
-              {step}
+              {step.done ? "✓ " : ""}
+              {step.label}
             </span>
           ))}
         </div>
@@ -653,39 +864,107 @@ function BusinessCard({
           Last updated {formatDate(business.lastUpdated)}
         </p>
         <div className="flex flex-wrap justify-end gap-2">
-          {business.status !== "not_created" && (
-            <button
-              onClick={() =>
-                alert(
-                  "Demo preview: the public website builder is not built yet.",
-                )
-              }
-              className="rounded-full border border-brown/15 bg-white px-3.5 py-2 text-xs font-semibold text-brown transition-all hover:border-golden hover:bg-butter/50 hover:text-ink"
-            >
-              Preview Website
-            </button>
-          )}
-          {business.status !== "published" && (
-            <button
-              onClick={onContinueSetup}
-              className="rounded-full border border-golden bg-butter/70 px-3.5 py-2 text-xs font-semibold text-ink transition-all hover:bg-gold"
-            >
-              Continue Setup
-            </button>
-          )}
-          <button
-            onClick={() =>
-              alert(
-                "Demo: the per-business management page is not built yet.",
-              )
-            }
+          {/* View Shop: opens this business's own public website. If it has
+              not been published yet, the site page shows the draft preview
+              with an unpublished notice instead. */}
+          <Link
+            href={`/site/${business.id}${status === "published" ? "" : "?preview=1"}`}
+            target="_blank"
+            className="rounded-full border border-brown/15 bg-white px-3.5 py-2 text-xs font-semibold text-brown transition-all hover:border-golden hover:bg-butter/50 hover:text-ink"
+          >
+            View Shop
+          </Link>
+          {/* Edit Website: opens the Website Builder for this business only. */}
+          <Link
+            href={`/owner/dashboard/builder?businessId=${business.id}&name=${encodeURIComponent(business.name)}`}
             className="rounded-full bg-golden px-3.5 py-2 text-xs font-semibold text-ink shadow-sm shadow-golden/30 transition-all hover:-translate-y-0.5 hover:bg-gold"
           >
-            Manage Business
+            Edit Website
+          </Link>
+          <button
+            onClick={() => onDelete(business)}
+            aria-label={`Delete ${business.name}`}
+            className="rounded-full border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-500 transition-all hover:bg-red-50"
+          >
+            Delete
           </button>
         </div>
       </div>
     </article>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Delete business confirmation dialog                                 */
+/* ------------------------------------------------------------------ */
+
+function DeleteBusinessDialog({
+  business,
+  deleting,
+  error,
+  onConfirm,
+  onCancel,
+}: {
+  business: Business;
+  deleting: boolean;
+  error: string | null;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <button
+        aria-label="Close dialog"
+        onClick={onCancel}
+        disabled={deleting}
+        className="absolute inset-0 bg-ink/45 backdrop-blur-sm"
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="delete-business-title"
+        className="relative w-full max-w-md rounded-3xl border border-brown/10 bg-white p-6 shadow-2xl shadow-ink/20 sm:p-8"
+      >
+        <h3 id="delete-business-title" className="text-xl font-bold text-ink">
+          Delete “{business.name}”?
+        </h3>
+        <p className="mt-3 text-sm leading-relaxed text-brown/80">
+          This action is <span className="font-bold text-red-600">permanent</span>.
+          Deleting this business will permanently remove:
+        </p>
+        <ul className="mt-2 list-inside list-disc space-y-1 text-sm text-brown/80">
+          <li>The business and its dashboard card</li>
+          <li>Its saved website draft</li>
+          <li>Its published website — the public link will stop working</li>
+        </ul>
+        <p className="mt-3 text-sm text-brown/70">
+          This cannot be undone. No one will be able to visit this business’s
+          website afterwards.
+        </p>
+        {error && (
+          <p className="mt-3 rounded-2xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
+            {error}
+          </p>
+        )}
+        <div className="mt-5 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={deleting}
+            className="rounded-full border border-brown/15 bg-white px-5 py-2.5 text-sm font-semibold text-brown transition-all hover:border-golden hover:bg-butter/50 hover:text-ink disabled:opacity-60"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={onConfirm}
+            disabled={deleting}
+            className="rounded-full bg-red-600 px-5 py-2.5 text-sm font-semibold text-white shadow-md transition-all hover:-translate-y-0.5 hover:bg-red-700 disabled:opacity-60 disabled:hover:translate-y-0"
+          >
+            {deleting ? "Deleting…" : "Delete permanently"}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
