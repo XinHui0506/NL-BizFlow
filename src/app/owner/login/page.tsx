@@ -1,9 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { Navbar } from "@/components/landing/Navbar";
 import { loginWithUsername } from "@/lib/owner-auth";
+import { waitForOwner } from "@/lib/owner-session";
 
 type FormValues = {
   username: string;
@@ -39,6 +41,7 @@ export default function OwnerLoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const router = useRouter();
 
   const handleChange = (name: keyof FormValues, value: string) => {
     setValues((prev) => ({ ...prev, [name]: value }));
@@ -61,7 +64,13 @@ export default function OwnerLoginPage() {
         businessUsername: values.username,
         password: values.password,
       });
+      // Wait until the auth state is observable to the destination page's
+      // listeners (bounded by a timeout), so the first redirect never lands
+      // on a "Checking your session…" stall.
+      await waitForOwner();
       setSuccess(true);
+      // Signed in: go straight to the Owner Dashboard.
+      router.replace("/owner/dashboard");
     } catch (err) {
       setFormError(
         err instanceof Error
@@ -119,17 +128,13 @@ export default function OwnerLoginPage() {
                   Signed in successfully
                 </h2>
                 <p className="mt-3 text-sm leading-6 text-brown/70">
-                  You are now signed in to your owner account. Your Owner
-                  Dashboard will be available here once it is built — your
-                  business is currently in{" "}
-                  <span className="font-semibold text-ink">pending setup</span>{" "}
-                  status.
+                  Signed in successfully — taking you to your Owner Dashboard…
                 </p>
                 <Link
-                  href="/"
+                  href="/owner/dashboard"
                   className="mt-6 inline-flex items-center justify-center rounded-full bg-golden px-6 py-3 text-sm font-semibold text-ink shadow-md shadow-golden/30 transition-all duration-200 hover:-translate-y-0.5 hover:bg-gold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-golden"
                 >
-                  Back to Home
+                  Go to Dashboard
                 </Link>
               </div>
             ) : (
