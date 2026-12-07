@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+:root {
+  --background: #fff9e8;
+  --foreground: #332719;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+
+  --color-gold: #ffd84d;
+  --color-butter: #fff0a8;
+  --color-cream: #fff9e8;
+  --color-golden: #f5b82e;
+  --color-brown: #62451f;
+  --color-ink: #332719;
+  --color-soft: #f4f1e8;
+
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
+}
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 5rem;
+}
+
+/* Subtle decorative dot patterns (light and dark backgrounds) */
+.bg-dots {
+  background-image: radial-gradient(rgba(98, 69, 31, 0.08) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.bg-dots-light {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.09) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
