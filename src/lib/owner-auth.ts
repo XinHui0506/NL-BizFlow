@@ -7,16 +7,11 @@ import {
   type User,
 } from "firebase/auth";
 import {
-  collection,
   doc,
   getDoc,
-  getDocs,
   getFirestore,
-  limit,
-  query,
   runTransaction,
   setDoc,
-  where,
   type Firestore,
 } from "firebase/firestore";
 import { getFirebaseApp } from "./firebase";
@@ -34,17 +29,35 @@ export type BusinessRecord = {
 
 export type UsernameLookup = {
   uid: string;
-  email: string;
   createdAt: string;
 };
+
+/**
+ * Synthetic-domain alias used as the Firebase Auth identifier.
+ * Auth never sends mail to this address — it only needs a unique string.
+ * The owner's real email lives privately in businesses/{uid}.email.
+ */
+export const AUTH_EMAIL_DOMAIN = "owners.nlbizflow.internal";
 
 /** Normalizes a business username for uniqueness checks (lowercase form). */
 export function normalizeUsername(username: string): string {
   return username.trim().toLowerCase();
 }
 
+/** Deterministic Auth alias derived from the normalized username. */
+export function authAliasFor(username: string): string {
+  return `${normalizeUsername(username)}@${AUTH_EMAIL_DOMAIN}`;
+}
+
 /** Reserved words that cannot be used as a business username. */
-const RESERVED_USERNAMES = new Set(["admin", "root", "owner", "login", "register", "dashboard"]);
+const RESERVED_USERNAMES = new Set([
+  "admin",
+  "root",
+  "owner",
+  "login",
+  "register",
+  "dashboard",
+]);
 
 export function validateUsernameFormat(username: string): string | null {
   const normalized = normalizeUsername(username);
@@ -68,9 +81,10 @@ function requireDb(): Firestore {
 export function mapAuthError(code: string | undefined): string {
   switch (code) {
     case "auth/email-already-in-use":
-      return "An account with this email already exists. Try signing in instead.";
+      // With aliases, this means the username itself is taken.
+      return "That business username is already taken. Please choose another.";
     case "auth/invalid-email":
-      return "That email address doesn't look right.";
+      return "That username contains invalid characters.";
     case "auth/weak-password":
       return "Your password is too weak — use at least 8 characters.";
     case "auth/invalid-credential":
@@ -86,7 +100,6 @@ export function mapAuthError(code: string | undefined): string {
   }
 }
 
-/** Firestore doc refs */
 function usernameDoc(db: Firestore, normalized: string) {
   return doc(db, "usernames", normalized);
 }
@@ -96,23 +109,18 @@ function businessDoc(db: Firestore, uid: string) {
 }
 
 /**
- * Checks whether a business username is already taken (read-only check used
- * for fast feedback). The authoritative uniqueness guard is the Firestore
- * transaction in registerOwner.
- */
-export async function isUsernameTaken(normalized: string): Promise<boolean> {
-  const db = requireDb();
-  const snap = await getDoc(usernameDoc(db, normalized));
-  return snap.exists();
-}
-
-/**
  * Registers a new business owner:
- * 1. Creates the Firebase Auth account (email + password).
- * 2. Transactionally claims the normalized business username.
- * 3. Writes businesses/{uid} with status "pending_setup".
+ * 1. Creates the Firebase Auth account under the deterministic alias
+ *    {username}@owners.nlbizflow.internal (password lives only in Auth).
+ * 2. Transactionally claims usernames/{normalized} -> { uid, createdAt }.
+ * 3. Writes businesses/{uid} with the owner's real email and status
+ *    "pending_setup". Real emails are never placed in the public map.
  *
- * Passwords are never written to Firestore — they live only in Firebase Auth.
+ * Concurrency: the alias is globally unique in Auth, and usernames/{id} is
+ * claimed in a transaction — two simultaneous registrations with the same
+ * username cannot both succeed (one loses at Auth creation, the other at the
+ * transaction if the username was reserved milliseconds earlier). The loser's
+ * Auth account is deleted so nothing is orphaned.
  */
 export async function registerOwner(input: {
   businessName: string;
@@ -128,10 +136,11 @@ export async function registerOwner(input: {
     throw new Error(formatError);
   }
   const normalized = normalizeUsername(input.businessUsername);
+  const alias = authAliasFor(normalized);
 
   let user: User;
   try {
-    const cred = await createUserWithEmailAndPassword(auth, input.email, input.password);
+    const cred = await createUserWithEmailAndPassword(auth, alias, input.password);
     user = cred.user;
   } catch (err) {
     throw new Error(mapAuthError((err as { code?: string })?.code));
@@ -148,7 +157,6 @@ export async function registerOwner(input: {
   };
 
   try {
-    // Transaction: claim usernames/{lowercase} -> businesses/{uid}
     await runTransaction(db, async (tx) => {
       const unameSnap = await tx.get(usernameDoc(db, normalized));
       if (unameSnap.exists()) {
@@ -158,13 +166,12 @@ export async function registerOwner(input: {
       }
       tx.set(usernameDoc(db, normalized), {
         uid: user.uid,
-        email: input.email.trim(),
         createdAt,
       } satisfies UsernameLookup);
       tx.set(businessDoc(db, user.uid), business);
     });
   } catch (err) {
-    // Username claim failed: clean up the just-created auth account so the
+    // Username claim failed: clean up the just-created Auth account so the
     // owner can retry with a different username without support help.
     await user.delete().catch(() => undefined);
     throw err instanceof Error ? err : new Error("Registration failed.");
@@ -182,47 +189,24 @@ export async function registerOwner(input: {
 /**
  * Signs an owner in with Business Username + Password.
  *
- * The Spark (free) plan has no Cloud Functions, so there is no server-side
- * "username -> email" mapping endpoint. The client-side approach:
- * 1. Look up usernames/{normalized} to find the owner's uid.
- * 2. Read businesses/{uid} to get the registration email.
- * 3. Sign in with Firebase Auth using that email + the entered password.
- *
- * The username mapping only ever exposes the owner's own email/uid — the
- * security rules keep businesses/{uid} readable ONLY by its owner, and
- * usernames/{id} exposes just { uid, createdAt }. Passwords stay in Firebase
- * Auth and are never written to or read from Firestore.
+ * No Firestore lookup: the Auth identifier is derived deterministically from
+ * the username itself. Wrong username and wrong password both surface as
+ * auth/invalid-credential from Firebase Auth, so nothing about account
+ * existence is revealed. Passwords live only in Firebase Auth.
  */
 export async function loginWithUsername(input: {
   businessUsername: string;
   password: string;
 }): Promise<User> {
   const auth = requireAuth();
-  const db = requireDb();
 
-  const normalized = normalizeUsername(input.businessUsername);
-  if (!normalized) {
+  if (!input.businessUsername.trim()) {
     throw new Error("Please enter your business username.");
   }
-
-  let email: string | undefined;
-  try {
-    const unameSnap = await getDoc(usernameDoc(db, normalized));
-    if (!unameSnap.exists()) {
-      // Uniform error message: never reveal whether the username exists.
-      throw new Error(mapAuthError("auth/invalid-credential"));
-    }
-    email = (unameSnap.data() as UsernameLookup).email;
-  } catch (err) {
-    // Distinguish permission errors from lookup misses.
-    if ((err as { code?: string })?.code === "permission-denied") {
-      throw new Error("Sign-in is temporarily unavailable. Please try again later.");
-    }
-    throw err;
-  }
+  const alias = authAliasFor(input.businessUsername);
 
   try {
-    const cred = await signInWithEmailAndPassword(auth, email, input.password);
+    const cred = await signInWithEmailAndPassword(auth, alias, input.password);
     return cred.user;
   } catch (err) {
     throw new Error(mapAuthError((err as { code?: string })?.code));
@@ -230,27 +214,12 @@ export async function loginWithUsername(input: {
 }
 
 /**
- * Reads the signed-in owner's own business record.
- * Returns null when the owner has no business document (shouldn't happen
- * through registerOwner, but safe to handle).
+ * Reads the signed-in owner's own business record (owner-only readable).
  */
 export async function getOwnBusiness(uid: string): Promise<BusinessRecord | null> {
   const db = requireDb();
   const snap = await getDoc(businessDoc(db, uid));
   return snap.exists() ? (snap.data() as BusinessRecord) : null;
-}
-
-/**
- * Lists business documents matching a field value.
- * NOTE: businesses/{uid} docs are only readable by their own owner under the
- * security rules, so this helper can only ever return the caller's own doc.
- * It exists for future owner-side listings and is unused by auth flows.
- */
-export async function findBusinessByField(field: string, value: string): Promise<BusinessRecord[]> {
-  const db = requireDb();
-  const q = query(collection(db, "businesses"), where(field, "==", value), limit(10));
-  const snap = await getDocs(q);
-  return snap.docs.map((d) => d.data() as BusinessRecord);
 }
 
 /**

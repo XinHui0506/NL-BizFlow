@@ -2,22 +2,22 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Username reservation map: usernames/{lowercaseUsername} -> { uid, email, createdAt }
-    // Publicly readable so the pre-auth login flow can resolve username -> email.
-    // Exposes only uid + registration email (no passwords, no business data).
+    // Username reservation map: usernames/{lowercaseUsername} -> { uid, createdAt }
+    // Publicly readable ONLY for duplicate-username feedback during registration.
+    // Contains no personal data — owner emails live privately in businesses/{uid}.
     // Writable only inside transactions that claim a name for the caller's own uid.
     match /usernames/{username} {
       allow read: if true;
       allow create: if request.auth != null
-                    && request.resource.data.keys().hasOnly(["uid", "email", "createdAt"])
-                    && request.resource.data.uid == request.auth.uid
-                    && request.resource.data.email is string;
+                    && request.resource.data.keys().hasOnly(["uid", "createdAt"])
+                    && request.resource.data.uid == request.auth.uid;
       // Reservations are immutable: no update or delete through the client.
       allow update, delete: if false;
     }
 
     // Business records: businesses/{uid}
     // Readable and writable ONLY by the owner that owns the record.
+    // The owner's real email is stored here and never exposed publicly.
     match /businesses/{uid} {
       allow read: if request.auth != null && request.auth.uid == uid;
       allow create: if request.auth != null
