@@ -27,7 +27,52 @@ service cloud.firestore {
                     && request.resource.data.keys().hasOnly(
                         ["uid", "businessName", "businessUsername", "email", "status", "createdAt"]);
       allow update: if request.auth != null && request.auth.uid == uid;
-      allow delete: if false;
+      // Deleting a business removes the owner's own record only. The owner's
+      // website draft/published documents are deleted client-side right after
+      // (both collections are also owner-locked, see below).
+      allow delete: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // Website drafts and published websites: one document per businessId.
+    // Readable and writable ONLY by the authenticated owner of that business
+    // (enforced by the ownerUid field inside each document). The draft and
+    // published versions live in separate collections, so saving a draft can
+    // never overwrite the live published website.
+    // The field allowlists and the small set of stored fields keep documents
+    // compact (product image uploads are capped at 800px in the editor).
+    match /websiteDrafts/{businessId} {
+      // resource is null when the document does not exist yet — the owner
+      // must still be able to read (i.e. discover) their own missing draft
+      // so the client can tell "no draft saved" apart from "denied".
+      allow read: if request.auth != null
+                  && (resource == null || resource.data.ownerUid == request.auth.uid);
+      allow create: if request.auth != null
+                    && request.resource.data.ownerUid == request.auth.uid
+                    && request.resource.data.keys().hasOnly(["ownerUid", "config", "updatedAt"]);
+      allow update: if request.auth != null
+                    && resource.data.ownerUid == request.auth.uid
+                    && request.resource.data.ownerUid == resource.data.ownerUid
+                    && request.resource.data.keys().hasOnly(["ownerUid", "config", "updatedAt"]);
+      // Deleting a business also deletes its draft.
+      allow delete: if request.auth != null
+                    && resource.data.ownerUid == request.auth.uid;
+    }
+    match /websitePublished/{businessId} {
+      // Publicly READABLE: this document IS the customer-facing shop website
+      // — it contains only the public content the owner chose to publish
+      // (no owner email, no credentials). Writes remain owner-only so no one
+      // can modify a shop except its owner.
+      allow read: if true;
+      allow create: if request.auth != null
+                    && request.resource.data.ownerUid == request.auth.uid
+                    && request.resource.data.keys().hasOnly(["ownerUid", "config", "publishedAt"]);
+      allow update: if request.auth != null
+                    && resource.data.ownerUid == request.auth.uid
+                    && request.resource.data.ownerUid == resource.data.ownerUid
+                    && request.resource.data.keys().hasOnly(["ownerUid", "config", "publishedAt"]);
+      // Unpublishing deletes the public document, taking the site offline.
+      allow delete: if request.auth != null
+                    && resource.data.ownerUid == request.auth.uid;
     }
 
     // Deny everything else by default.
