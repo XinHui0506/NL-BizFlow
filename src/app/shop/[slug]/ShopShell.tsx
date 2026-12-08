@@ -10,58 +10,65 @@ import {
 } from "@/components/shop/ShopTheme";
 
 /**
- * Shop home page: hero banner, business intro, featured services, contact
- * info and opening hours. Branding (colours/font) comes entirely from the
- * published WebsiteConfig via ShopChrome.
+ * Shop home page: hero banner, business intro, featured products, gallery,
+ * testimonials, FAQ, contact info and opening hours. Branding (colours/font)
+ * comes entirely from the website WebsiteConfig via ShopChrome.
+ *
+ * The owner's Section Toggles (config.sections) are respected in BOTH public
+ * and preview modes: a section renders only when its toggle is on (identical
+ * gating to the builder's own preview renderer).
  */
 export default function ShopShell({ slug }: { slug: string }) {
   const { config } = useShop();
   const c = config.content;
   const theme = useShop().theme;
-  const featured = c.services.slice(0, 4);
+  const sections = config.sections;
+  const featured = sections.services ? c.services.slice(0, 4) : [];
 
   return (
     <div>
       {/* Hero / banner */}
-      <section
-        className="relative overflow-hidden px-5 py-14 text-center text-white sm:px-12 sm:py-20"
-        style={{
-          background: `linear-gradient(135deg, ${theme.dark} 0%, ${theme.primary}22 100%)`,
-        }}
-      >
-        {c.heroImageUrl && (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={c.heroImageUrl}
-            alt=""
-            className="absolute inset-0 h-full w-full object-cover opacity-25"
-          />
-        )}
-        <div className="relative mx-auto max-w-3xl">
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] opacity-80">
-            {c.tagline}
-          </p>
-          <h1
-            className={`mt-3 text-3xl font-bold leading-tight sm:text-5xl ${
-              config.template === "elegant" ? "italic" : ""
-            }`}
-          >
-            {c.heroHeadline}
-          </h1>
-          <p className="mx-auto mt-4 max-w-xl text-sm opacity-90 sm:text-base">
-            {c.heroSubtext}
-          </p>
-          <div className="mt-6 flex flex-wrap justify-center gap-3">
-            <ShopButton href={`/shop/${slug}/services`}>Browse Services</ShopButton>
-            <ShopButton href={`/shop/${slug}/book`} variant="outline">
-              Book Appointment
-            </ShopButton>
+      {sections.hero && (
+        <section
+          className="relative overflow-hidden px-5 py-14 text-center text-white sm:px-12 sm:py-20"
+          style={{
+            background: `linear-gradient(135deg, ${theme.dark} 0%, ${theme.primary}22 100%)`,
+          }}
+        >
+          {c.heroImageUrl && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={c.heroImageUrl}
+              alt=""
+              className="absolute inset-0 h-full w-full object-cover opacity-25"
+            />
+          )}
+          <div className="relative mx-auto max-w-3xl">
+            <p className="text-xs font-semibold uppercase tracking-[0.2em] opacity-80">
+              {c.tagline}
+            </p>
+            <h1
+              className={`mt-3 text-3xl font-bold leading-tight sm:text-5xl ${
+                config.template === "elegant" ? "italic" : ""
+              }`}
+            >
+              {c.heroHeadline}
+            </h1>
+            <p className="mx-auto mt-4 max-w-xl text-sm opacity-90 sm:text-base">
+              {c.heroSubtext}
+            </p>
+            <div className="mt-6 flex flex-wrap justify-center gap-3">
+              <ShopButton href={`/shop/${slug}/services`}>Browse Products</ShopButton>
+              <ShopButton href={`/shop/${slug}/book`} variant="outline">
+                Book Appointment
+              </ShopButton>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+      )}
 
       {/* About */}
-      {c.aboutText && (
+      {sections.about && c.aboutText && (
         <section className="px-5 py-10 sm:px-12">
           <h2 className="mb-4 text-center text-xl font-bold sm:text-2xl">
             About Us
@@ -72,11 +79,11 @@ export default function ShopShell({ slug }: { slug: string }) {
         </section>
       )}
 
-      {/* Featured services */}
+      {/* Featured products */}
       {featured.length > 0 && (
         <section className="px-5 py-10 sm:px-12">
           <h2 className="mb-5 text-center text-xl font-bold sm:text-2xl">
-            Featured Services & Products
+            Featured Products & Services
           </h2>
           <div className="mx-auto grid max-w-4xl gap-4 sm:grid-cols-2">
             {featured.map((s) => (
@@ -102,43 +109,121 @@ export default function ShopShell({ slug }: { slug: string }) {
           </div>
           <div className="mt-6 text-center">
             <ShopButton href={`/shop/${slug}/services`} variant="outline">
-              View All Services
+              View All Products
             </ShopButton>
           </div>
         </section>
       )}
 
-      {/* Contact + hours */}
-      <section className="px-5 py-10 sm:px-12">
-        <div className="mx-auto grid max-w-4xl gap-4 sm:grid-cols-2">
-          <ShopCard className="p-5">
-            <h3 className="mb-3 font-bold">Contact Information</h3>
-            <div className="space-y-1 text-sm opacity-80">
-              {c.phone && <p>📞 {c.phone}</p>}
-              {c.email && <p>✉️ {c.email}</p>}
-              {c.address && <p>📍 {c.address}</p>}
-              {!c.phone && !c.email && !c.address && (
-                <p className="opacity-60">No contact details added yet.</p>
-              )}
-            </div>
-          </ShopCard>
-          <ShopCard className="p-5">
-            <h3 className="mb-3 font-bold">Opening Hours</h3>
-            {c.hours.length > 0 ? (
-              <div className="text-sm">
-                {c.hours.map((h) => (
-                  <div key={h.id} className="flex justify-between py-1">
-                    <span className="font-semibold">{h.days}</span>
-                    <span className="opacity-75">{h.time}</span>
-                  </div>
-                ))}
+      {/* Gallery */}
+      {sections.gallery && c.galleryImageUrls.length > 0 && (
+        <section className="px-5 py-10 sm:px-12">
+          <h2 className="mb-5 text-center text-xl font-bold sm:text-2xl">Gallery</h2>
+          <div className="mx-auto grid max-w-4xl grid-cols-2 gap-3 sm:grid-cols-3">
+            {c.galleryImageUrls.map((url, i) => (
+              <div
+                key={i}
+                className="overflow-hidden rounded-2xl border"
+                style={{ borderColor: "color-mix(in srgb, var(--sp) 35%, transparent)" }}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={url}
+                  alt={`Gallery photo ${i + 1}`}
+                  className="aspect-[4/3] w-full object-cover transition-transform hover:scale-105"
+                />
               </div>
-            ) : (
-              <p className="text-sm opacity-60">No hours added.</p>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Testimonials */}
+      {sections.testimonials && c.testimonials.length > 0 && (
+        <section className="px-5 py-10 sm:px-12">
+          <h2 className="mb-5 text-center text-xl font-bold sm:text-2xl">
+            Testimonials
+          </h2>
+          <div className="mx-auto grid max-w-4xl gap-4 sm:grid-cols-2">
+            {c.testimonials.map((t) => (
+              <ShopCard key={t.id} className="p-5">
+                <blockquote className="text-sm italic leading-relaxed opacity-85">
+                  “{t.text}”
+                </blockquote>
+                <figcaption className="mt-3 text-xs font-bold" style={{ color: "var(--sd)" }}>
+                  — {t.name}
+                </figcaption>
+              </ShopCard>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* FAQ */}
+      {sections.faq && c.faq.length > 0 && (
+        <section className="px-5 py-10 sm:px-12">
+          <h2 className="mb-5 text-center text-xl font-bold sm:text-2xl">
+            Frequently Asked Questions
+          </h2>
+          <div className="mx-auto max-w-2xl space-y-3">
+            {c.faq.map((f) => (
+              <details key={f.id} className="rounded-2xl border bg-white p-4" style={{ borderColor: "color-mix(in srgb, var(--sp) 30%, transparent)" }}>
+                <summary className="cursor-pointer text-sm font-bold">{f.question}</summary>
+                <p className="mt-2 text-sm opacity-75">{f.answer}</p>
+              </details>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Contact + hours */}
+      {(sections.contact || sections.hours) && (
+        <section className="px-5 py-10 sm:px-12">
+          <div className="mx-auto grid max-w-4xl gap-4 sm:grid-cols-2">
+            {sections.contact && (
+              <ShopCard className="p-5">
+                <h3 className="mb-3 font-bold">Contact Information</h3>
+                <div className="space-y-1 text-sm opacity-80">
+                  {c.phone && <p>📞 {c.phone}</p>}
+                  {c.email && <p>✉️ {c.email}</p>}
+                  {c.address && <p>📍 {c.address}</p>}
+                  {c.whatsapp && (
+                    <a
+                      href={`https://wa.me/${c.whatsapp.replace(/[^0-9]/g, "")}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-semibold underline"
+                      style={{ color: "var(--sd)" }}
+                    >
+                      Chat on WhatsApp
+                    </a>
+                  )}
+                  {!c.phone && !c.email && !c.address && (
+                    <p className="opacity-60">No contact details added yet.</p>
+                  )}
+                </div>
+              </ShopCard>
             )}
-          </ShopCard>
-        </div>
-      </section>
+            {sections.hours && (
+              <ShopCard className="p-5">
+                <h3 className="mb-3 font-bold">Opening Hours</h3>
+                {c.hours.length > 0 ? (
+                  <div className="text-sm">
+                    {c.hours.map((h) => (
+                      <div key={h.id} className="flex justify-between py-1">
+                        <span className="font-semibold">{h.days}</span>
+                        <span className="opacity-75">{h.time}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm opacity-60">No hours added.</p>
+                )}
+              </ShopCard>
+            )}
+          </div>
+        </section>
+      )}
     </div>
   );
 }
