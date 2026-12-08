@@ -16,6 +16,7 @@ import { onAuthStateChanged, signOut, type User } from "firebase/auth";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { getFirebaseAuth } from "./firebase";
+import { getOwnBusiness } from "./owner-auth";
 
 export function getCurrentOwner(): User | null {
   return getFirebaseAuth().currentUser;
@@ -46,13 +47,42 @@ export function useOwnerSession(): {
 }
 
 /**
- * Guard hook for owner-only pages. Returns "loading" while auth resolves,
- * "guest" when the owner must be redirected to login, and "owner" when a
- * signed-in user is present (the page can render).
+ * Guard hook for owner-only pages. Being signed in alone does NOT grant
+ * access: the signed-in user must also have a businesses/{uid} record (the
+ * owner role document). A customer — authenticated but without a business
+ * record — is treated like a guest and redirected to the owner login page,
+ * never into the dashboard. Returns "loading" while auth or the profile
+ * check resolves, "guest" when the user must be redirected, and "owner"
+ * once the role is verified.
  */
 export function useRequireOwner(): "loading" | "guest" | "owner" {
   const { user, loading } = useOwnerSession();
+  // Three-state role check: null = still verifying, false = no business
+  // record (customer or fresh Auth account), true = verified owner. The
+  // verification identity is cached on the user so an effect re-run for the
+  // same user doesn't recompute, and a user change recomputes naturally.
+  const [check, setCheck] = useState<{
+    forUid: string | null;
+    hasBusiness: boolean;
+  }>({ forUid: null, hasBusiness: false });
   const router = useRouter();
+
+  useEffect(() => {
+    if (!user || check.forUid === user.uid) return;
+    let cancelled = false;
+    getOwnBusiness(user.uid)
+      .then((record) => {
+        // Fail CLOSED: a missing record or any lookup error must not grant
+        // owner access (rules change, offline, deleted business, customer).
+        if (!cancelled) setCheck({ forUid: user.uid, hasBusiness: record !== null });
+      })
+      .catch(() => {
+        if (!cancelled) setCheck({ forUid: user.uid, hasBusiness: false });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, check.forUid]);
 
   useEffect(() => {
     if (!loading && !user) {
@@ -62,7 +92,8 @@ export function useRequireOwner(): "loading" | "guest" | "owner" {
 
   if (loading) return "loading";
   if (!user) return "guest";
-  return "owner";
+  if (check.forUid !== user.uid) return "loading";
+  return check.hasBusiness ? "owner" : "guest";
 }
 
 /**
