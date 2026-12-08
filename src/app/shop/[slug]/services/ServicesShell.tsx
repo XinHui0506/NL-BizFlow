@@ -11,7 +11,7 @@ export default function ServicesShell({ slug }: { slug: string }) {
 
   return (
     <section className="px-5 py-10 sm:px-12">
-      <h1 className="mb-6 text-center text-2xl font-bold">Services & Products</h1>
+      <h1 className="mb-6 text-center text-2xl font-bold">Products & Services</h1>
       <div className="mx-auto grid max-w-4xl gap-4 sm:grid-cols-2">
         {services.map((s) => (
           <Link key={s.id} href={`/shop/${slug}/services/${s.id}`} className="block">

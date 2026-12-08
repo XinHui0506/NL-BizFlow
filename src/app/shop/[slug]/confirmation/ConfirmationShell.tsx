@@ -87,7 +87,7 @@ export default function ConfirmationShell({ slug }: { slug: string }) {
           <div className="mt-6 flex flex-wrap justify-center gap-3">
             <ShopButton href={`/shop/${slug}`}>Back to Shop Home</ShopButton>
             <ShopButton href={`/shop/${slug}/services`} variant="outline">
-              Browse More Services
+              Browse More Products
             </ShopButton>
           </div>
         </ShopCard>

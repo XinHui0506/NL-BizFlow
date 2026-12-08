@@ -36,20 +36,37 @@ function parseRange(time: string): { start: number; end: number } | null {
   return end > start ? { start, end } : null;
 }
 
-/** Extract the opening range that covers a given weekday name, or null (closed). */
+/**
+ * Extract the opening range that covers a given weekday (expected lowercase),
+ * or null when the business is closed that day. Handles:
+ * - single-day entries ("Saturday"),
+ * - weekday ranges ("Monday – Friday", any dash variant or "to"),
+ * - full weekday names and unambiguous prefixes ("Weds", "Thurs").
+ * Returns null (not "all booked") when nothing matches, so the UI shows a
+ * configuration problem instead of pretending every slot is taken.
+ */
 function openingRangeFor(hours: { days: string; time: string }[], weekday: string): string | null {
+  const w = weekday.toLowerCase().trim();
+  if (!w) return null;
+  const order = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+  const weekdayIndex = order.findIndex((name) => name.startsWith(w) || w.startsWith(name));
+  if (weekdayIndex === -1) return null;
+
   for (const h of hours) {
     if (/closed/i.test(h.time)) continue;
     const d = h.days.toLowerCase();
-    if (d.includes(weekday)) return h.time;
-    // Ranges like "Monday – Friday": match by first/last names.
+    if (d.includes(w)) return h.time;
+    // Ranges like "Monday – Friday": match by first/last day names.
     const span = h.days.match(/([a-z]+)\s*(?:[-–—]|to)\s*([a-z]+)/i);
     if (span) {
-      const order = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
-      const a = order.indexOf(span[1].toLowerCase().slice(0, 6));
-      const b = order.indexOf(span[2].toLowerCase().slice(0, 6));
-      const w = order.indexOf(weekday);
-      if (a !== -1 && b !== -1 && w !== -1 && w >= Math.min(a, b) && w <= Math.max(a, b)) {
+      const resolveDay = (name: string): number => {
+        const n = name.toLowerCase().trim();
+        const idx = order.findIndex((full) => full.startsWith(n) || n.startsWith(full));
+        return idx;
+      };
+      const a = resolveDay(span[1]);
+      const b = resolveDay(span[2]);
+      if (a !== -1 && b !== -1 && weekdayIndex >= Math.min(a, b) && weekdayIndex <= Math.max(a, b)) {
         return h.time;
       }
     }
@@ -59,19 +76,34 @@ function openingRangeFor(hours: { days: string; time: string }[], weekday: strin
 
 export type DemoAvailabilityOptions = {
   hours: { days: string; time: string }[];
+  /**
+   * Start times already taken (booked/blocked) for the queried date as
+   * "HH:mm". Pending appointments reserve their time; rejected/cancelled
+   * ones release it (they are simply absent from this list). The caller
+   * supplies these from the business's booking store — the provider itself
+   * never invents availability.
+   */
+  takenTimes?: string[];
 };
 
 /**
- * DEMO provider: derives slot times from the shop's published opening hours
- * (hourly), then marks some slots unavailable to simulate existing bookings.
- * Replaced by the real availability rules in a later integration.
+ * DEMO provider: derives hourly start times from the shop's published
+ * opening hours and marks a time unavailable ONLY when it is in takenTimes.
+ * One owner handles one appointment at a time, so any taken start time
+ * blocks that slot; since the owner sets durations after the booking, only
+ * the start time is matched (no duration overlap is assumed). No Firestore
+ * reads happen here — the caller passes the taken list, keeping this module
+ * storage-agnostic (localStorage demo today, Firestore rules later).
  */
 export function createDemoAvailability(options: DemoAvailabilityOptions): AvailabilityProvider {
+  const taken = new Set(options.takenTimes ?? []);
   return {
     async getSlots(dateIso: string): Promise<TimeSlot[]> {
-      const weekday = new Date(`${dateIso}T00:00:00`).toLocaleDateString("en-US", {
-        weekday: "long",
-      });
+      // toLocaleDateString returns a Capitalized weekday ("Wednesday"); the
+      // matching below operates on lowercase names, so normalize here.
+      const weekday = new Date(`${dateIso}T00:00:00`)
+        .toLocaleDateString("en-US", { weekday: "long" })
+        .toLowerCase();
       const range = openingRangeFor(options.hours, weekday);
       if (!range) return [];
 
@@ -81,10 +113,9 @@ export function createDemoAvailability(options: DemoAvailabilityOptions): Availa
       const slots: TimeSlot[] = [];
       for (let t = parsed.start; t < parsed.end; t += 60) {
         const time = `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
-        // Deterministic pseudo-availability so the demo feels alive but is
-        // stable per (date, slot) during a session.
-        const seed = [...`${dateIso}T${time}`].reduce((s, ch) => s + ch.charCodeAt(0), 0);
-        slots.push({ time, available: seed % 4 !== 0 });
+        // A start time taken by a pending appointment is unavailable; every
+        // other hour inside operating hours is offered.
+        slots.push({ time, available: !taken.has(time) });
       }
       return slots;
     },
@@ -111,6 +142,10 @@ export type BookingDraft = {
   phone: string;
   email: string;
   notes: string;
-  items: { serviceId: string; name: string; price: string | null }[];
+  items: { serviceId: string; name: string; price: string | null; quantity?: number }[];
   createdAt: string;
+  /** uid of the signed-in customer; undefined for pre-account bookings. */
+  customerUid?: string;
+  /** "pending" until the owner confirms or rejects (releasing the slot). */
+  status?: "pending" | "confirmed" | "rejected" | "cancelled";
 };

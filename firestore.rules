@@ -15,15 +15,34 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // Customer profiles: customers/{uid}
+    // One profile per Firebase Auth uid. Each customer reads and writes ONLY
+    // their own profile; passwords never live here (Firebase Auth holds the
+    // credential). This collection is also the role boundary: the businesses
+    // create rule below refuses a business record when a customer profile
+    // exists for the same uid, so customers can never mint an owner record.
+    match /customers/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null
+                            && request.auth.uid == uid
+                            && request.resource.data.uid == request.auth.uid
+                            && request.resource.data.keys().hasOnly(
+                                ["uid", "email", "name", "phone", "createdAt"]);
+      allow delete: if false;
+    }
+
     // Business records: businesses/{uid}
     // Readable and writable ONLY by the owner that owns the record.
     // The owner's real email is stored here and never exposed publicly.
+    // Creation additionally requires that the caller has NO customer profile,
+    // keeping the customer and owner roles mutually exclusive.
     match /businesses/{uid} {
       allow read: if request.auth != null && request.auth.uid == uid;
       allow create: if request.auth != null
                     && request.auth.uid == uid
                     && request.resource.data.uid == request.auth.uid
                     && request.resource.data.status == "pending_setup"
+                    && !exists(/databases/$(database)/documents/customers/$(request.auth.uid))
                     && request.resource.data.keys().hasOnly(
                         ["uid", "businessName", "businessUsername", "email", "status", "createdAt"]);
       allow update: if request.auth != null && request.auth.uid == uid;
