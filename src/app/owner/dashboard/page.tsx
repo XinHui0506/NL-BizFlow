@@ -439,6 +439,7 @@ export default function OwnerDashboardPage() {
                     store={stores[b.id] ?? null}
                     storesLoaded={storesLoaded}
                     origin={window.location.origin}
+                    username={ownerRecord?.businessUsername ?? null}
                     onDelete={setDeleteTarget}
                   />
                 ))}
@@ -722,12 +723,15 @@ function BusinessCard({
   store,
   storesLoaded,
   origin,
+  username,
   onDelete,
 }: {
   business: Business;
   store: StoredWebsite | null;
   storesLoaded: boolean;
   origin: string;
+  /** The owner's business username — the official public shop slug. */
+  username: string | null;
   onDelete: (business: Business) => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -748,9 +752,14 @@ function BusinessCard({
     : [];
   const done = steps.filter((s) => s.done).length;
 
-  const publicUrl = `${origin}/site/${business.id}`;
+  // ONE BUSINESS = ONE PUBLIC LINK: the official customer website is
+  // /shop/{businessUsername}. Never link to /site/{businessId} as a public
+  // shop — that route is the internal Builder Preview only. Without a
+  // username there is no public link to show (never a guessed fallback).
+  const publicUrl = username ? `${origin}/shop/${username}` : null;
 
   async function copyLink() {
+    if (!publicUrl) return;
     try {
       await navigator.clipboard.writeText(publicUrl);
       setCopied(true);
@@ -792,8 +801,9 @@ function BusinessCard({
         </span>
       </div>
 
-      {/* Public link — only for published businesses. Never a fake URL. */}
-      {status === "published" ? (
+      {/* Public link — only for published businesses with a username.
+          Never a fake URL, never /site/{businessId}. */}
+      {status === "published" && publicUrl ? (
         <div className="mt-3 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-3 py-2">
           <GlobeIcon />
           <a
@@ -864,11 +874,15 @@ function BusinessCard({
           Last updated {formatDate(business.lastUpdated)}
         </p>
         <div className="flex flex-wrap justify-end gap-2">
-          {/* View Shop: opens this business's own public website. If it has
-              not been published yet, the site page shows the draft preview
-              with an unpublished notice instead. */}
+          {/* View Shop: published businesses get the official customer
+              website /shop/{username}. Unpublished businesses get the
+              internal Builder Preview of their draft instead. */}
           <Link
-            href={`/site/${business.id}${status === "published" ? "" : "?preview=1"}`}
+            href={
+              status === "published" && username
+                ? `/shop/${username}`
+                : `/site/${business.id}?preview=1${username ? `&slug=${encodeURIComponent(username)}` : ""}`
+            }
             target="_blank"
             className="rounded-full border border-brown/15 bg-white px-3.5 py-2 text-xs font-semibold text-brown transition-all hover:border-golden hover:bg-butter/50 hover:text-ink"
           >

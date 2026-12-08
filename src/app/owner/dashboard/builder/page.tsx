@@ -9,6 +9,7 @@ import {
   useOwnerSession,
   useRequireOwner,
 } from "@/lib/owner-session";
+import { getOwnBusiness } from "@/lib/owner-auth";
 import {
   createDefaultConfig,
   loadWebsite,
@@ -115,6 +116,7 @@ function BuilderInner() {
   const businessId = searchParams.get("businessId") ?? DEMO_BUSINESS.id;
   const businessName = searchParams.get("name") ?? DEMO_BUSINESS.name;
 
+  const [businessUsername, setBusinessUsername] = useState<string | null>(null);
   const [config, setConfig] = useState<WebsiteConfig | null>(null);
   const [store, setStore] = useState<StoredWebsite>({
     draft: null,
@@ -131,6 +133,23 @@ function BuilderInner() {
   // Load this business's website from FIRESTORE (cloud, works across
   // devices). localStorage is used only as an offline cache/mirror — if the
   // cloud is unavailable the local mirror is shown and saving reports the
+  // Resolve the business username (public shop slug) once for the
+  // preview link. Never guessed — only the real reservation is used.
+  useEffect(() => {
+    if (!ownerUid) return;
+    let cancelled = false;
+    getOwnBusiness(ownerUid)
+      .then((record) => {
+        if (!cancelled && record?.businessUsername) {
+          setBusinessUsername(record.businessUsername);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [ownerUid]);
+
   // failure honestly.
   useEffect(() => {
     let cancelled = false;
@@ -278,7 +297,13 @@ function BuilderInner() {
       saveDraft(current, ownerUid);
       saveDraftRemote(current).catch(() => undefined);
     }
-    window.open(`/site/${businessId}?preview=1`, "_blank");
+    // Preview opens the internal preview route, which renders the SAME
+    // customer-shop renderer against this draft. The username (slug) is
+    // passed when known so preview links/nav resolve to /shop/{slug}/ paths.
+    const slugParam = businessUsername
+      ? `&slug=${encodeURIComponent(businessUsername)}`
+      : "";
+    window.open(`/site/${businessId}?preview=1${slugParam}`, "_blank");
   }
 
   return (
